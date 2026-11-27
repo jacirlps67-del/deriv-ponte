@@ -3,60 +3,89 @@ const WebSocket = require('ws');
 
 const PORT = process.env.PORT || 10000;
 
-function extrairAppIdNumerico(url) {
-  const match = String(url || '').match(/app_id=(\d+)/);
-  return match ? match[1] : '16929';
+let configAtiva = {
+  host: 'wss://green.derivws.com/websockets/v3',
+  headers: {
+    'Origin': 'https://app.deriv.com',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+  }
+};
+
+function extrairAppId(url) {
+  const match = String(url || '').match(/app_id=([a-zA-Z0-9]+)/);
+  return match ? match[1] : '3550B1VrZCOcT70QExbrz';
 }
 
-const server = http.createServer((req, res) => {
-  if (req.url && req.url.startsWith('/test')) {
-    const appId = extrairAppIdNumerico(req.url);
-    const testeWs = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=' + appId, {
-      perMessageDeflate: false
+function testarAlvo(nome, host, headers, appId) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(host + '?app_id=' + appId, {
+      perMessageDeflate: false,
+      headers: headers
     });
 
-    let finalizado = false;
-    const responder = (status, msg) => {
-      if (finalizado) return;
-      finalizado = true;
-      try { testeWs.close(); } catch (e) {}
-      res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(msg);
+    let fim = false;
+    const concluir = (ok, detalhe) => {
+      if (fim) return;
+      fim = true;
+      try { ws.close(); } catch (e) {}
+      resolve({ nome, host, headers, ok, detalhe });
     };
 
-    const timer = setTimeout(() => responder(504, 'TIMEOUT: Deriv nao respondeu em 10s'), 10000);
+    const timer = setTimeout(() => concluir(false, 'TIMEOUT 8s'), 8000);
 
-    testeWs.on('open', () => {
-      testeWs.send(JSON.stringify({ ping: 1 }));
-    });
-
-    testeWs.on('message', (data) => {
+    ws.on('open', () => ws.send(JSON.stringify({ ping: 1 })));
+    ws.on('message', (data) => {
       clearTimeout(timer);
-      responder(200, 'SUCESSO! Deriv respondeu via Frankfurt: ' + data.toString());
+      concluir(true, 'OK -> ' + data.toString());
     });
-
-    testeWs.on('unexpected-response', (request, response) => {
+    ws.on('unexpected-response', (req, res) => {
       clearTimeout(timer);
-      responder(502, 'BLOQUEADO HTTP ' + response.statusCode + ' pela Deriv/Cloudflare');
+      concluir(false, 'HTTP ' + res.statusCode);
     });
-
-    testeWs.on('error', (err) => {
+    ws.on('error', (err) => {
       clearTimeout(timer);
-      responder(502, 'ERRO WS: ' + err.message);
+      concluir(false, 'ERRO: ' + err.message);
     });
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.url && req.url.startsWith('/test')) {
+    const appId = extrairAppId(req.url);
+    const ua = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    };
+    const uaOrigin = { ...ua, 'Origin': 'https://app.deriv.com' };
+
+    const resultados = await Promise.all([
+      testarAlvo('1. ws.derivws (sem Origin)', 'wss://ws.derivws.com/websockets/v3', ua, appId),
+      testarAlvo('2. ws.derivws (com Origin)', 'wss://ws.derivws.com/websockets/v3', uaOrigin, appId),
+      testarAlvo('3. green.derivws (com Origin)', 'wss://green.derivws.com/websockets/v3', uaOrigin, appId),
+      testarAlvo('4. blue.derivws (com Origin)', 'wss://blue.derivws.com/websockets/v3', uaOrigin, appId)
+    ]);
+
+    const vencedor = resultados.find((r) => r.ok);
+    if (vencedor) {
+      configAtiva = { host: vencedor.host, headers: vencedor.headers };
+    }
+
+    const linhas = resultados.map((r) => r.nome + ': ' + r.detalhe).join('\n');
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('APP_ID testado: ' + appId + '\n\n' + linhas);
     return;
   }
 
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Ponte Deriv Ativa v3');
+  res.end('Ponte Deriv Ativa v4 | Rota ativa: ' + configAtiva.host);
 });
 
 const wss = new WebSocket.Server({ server });
 
 wss.on('connection', (client, req) => {
-  const appId = extrairAppIdNumerico(req.url);
-  const upstream = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=' + appId, {
-    perMessageDeflate: false
+  const appId = extrairAppId(req.url);
+  const upstream = new WebSocket(configAtiva.host + '?app_id=' + appId, {
+    perMessageDeflate: false,
+    headers: configAtiva.headers
   });
 
   const fila = [];
@@ -86,4 +115,4 @@ wss.on('connection', (client, req) => {
   });
 });
 
-server.listen(PORT, () => console.log('Ponte v3 rodando na porta ' + PORT));
+server.listen(PORT, () => console.log('Ponte v4 rodando na porta ' + PORT));
