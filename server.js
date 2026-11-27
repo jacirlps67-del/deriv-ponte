@@ -2,20 +2,61 @@ const http = require('http');
 const WebSocket = require('ws');
 
 const PORT = process.env.PORT || 10000;
+
+function extrairAppIdNumerico(url) {
+  const match = String(url || '').match(/app_id=(\d+)/);
+  return match ? match[1] : '16929';
+}
+
 const server = http.createServer((req, res) => {
-  res.writeHead(200);
-  res.end('Ponte Deriv Ativa v2');
+  if (req.url && req.url.startsWith('/test')) {
+    const appId = extrairAppIdNumerico(req.url);
+    const testeWs = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=' + appId, {
+      perMessageDeflate: false
+    });
+
+    let finalizado = false;
+    const responder = (status, msg) => {
+      if (finalizado) return;
+      finalizado = true;
+      try { testeWs.close(); } catch (e) {}
+      res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(msg);
+    };
+
+    const timer = setTimeout(() => responder(504, 'TIMEOUT: Deriv nao respondeu em 10s'), 10000);
+
+    testeWs.on('open', () => {
+      testeWs.send(JSON.stringify({ ping: 1 }));
+    });
+
+    testeWs.on('message', (data) => {
+      clearTimeout(timer);
+      responder(200, 'SUCESSO! Deriv respondeu via Frankfurt: ' + data.toString());
+    });
+
+    testeWs.on('unexpected-response', (request, response) => {
+      clearTimeout(timer);
+      responder(502, 'BLOQUEADO HTTP ' + response.statusCode + ' pela Deriv/Cloudflare');
+    });
+
+    testeWs.on('error', (err) => {
+      clearTimeout(timer);
+      responder(502, 'ERRO WS: ' + err.message);
+    });
+    return;
+  }
+
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Ponte Deriv Ativa v3');
 });
 
 const wss = new WebSocket.Server({ server });
 
 wss.on('connection', (client, req) => {
-  const query = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '?app_id=354z419X9iIuk8VHFkJva';
-  const upstream = new WebSocket('wss://ws.derivws.com/websockets/v3' + query, {
-    perMessageDeflate: false,
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    }
+  const appId = extrairAppIdNumerico(req.url);
+  const upstream = new WebSocket('wss://ws.derivws.com/websockets/v3?app_id=' + appId, {
+    perMessageDeflate: false
   });
 
   const fila = [];
@@ -45,4 +86,4 @@ wss.on('connection', (client, req) => {
   });
 });
 
-server.listen(PORT, () => console.log('Ponte v2 rodando na porta ' + PORT));
+server.listen(PORT, () => console.log('Ponte v3 rodando na porta ' + PORT));
